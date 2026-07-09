@@ -45,7 +45,7 @@ except ImportError:
 # ==========================================
 TOTAL_TOKENS_TARGET = 20_000_000
 SEQ_LEN = 1024
-BATCH_SIZE = 16  
+BATCH_SIZE = 48
 MIN_FIRING_COUNT = 15  
 PRUNE_INTERVAL = 10    
 PRUNE_MIN_CNT = 3   
@@ -61,6 +61,7 @@ SHARD_WAIT_POLL_SECONDS = int(os.getenv("SHARD_WAIT_POLL_SECONDS", "5"))
 FILTER_BINDING_TOKENS = os.getenv("FILTER_BINDING_TOKENS", "1") != "0"
 FILTER_STOPWORDS = os.getenv("FILTER_STOPWORDS", "1") != "0"
 FILTER_PUNCTUATION = os.getenv("FILTER_PUNCTUATION", "1") != "0"
+SYMBOL_BINDING_MARKER = os.getenv("SYMBOL_BINDING_MARKER", "[SYMBOL]")
 
 BINDING_STOPWORDS = {
     "a", "an", "the",
@@ -70,6 +71,12 @@ BINDING_STOPWORDS = {
     "is", "are", "was", "were", "be", "been", "being",
     "this", "that", "these", "those",
     "it", "its", "he", "she", "they", "we", "you", "i",
+}
+
+BINDING_ESCAPE_TOKENS = {
+    "\\n", "\\r", "\\t", "\\r\\n",
+    "\\v", "\\f", "\\0",
+    "\\\"", "\\'", "\\\\",
 }
 
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -91,6 +98,19 @@ def is_punctuation_or_symbol_token(token: str) -> bool:
         return True
     return all((not c.isalnum()) and (not "\u4e00" <= c <= "\u9fff") for c in token)
 
+def is_escape_literal_token(token: str) -> bool:
+    normalized = normalize_binding_token(token)
+    unquoted = normalized.strip("'\"")
+    return normalized in BINDING_ESCAPE_TOKENS or unquoted in BINDING_ESCAPE_TOKENS
+
+def is_skipped_symbol_token(token: str) -> bool:
+    normalized = normalize_binding_token(token)
+    return (
+        not normalized
+        or is_escape_literal_token(normalized)
+        or is_punctuation_or_symbol_token(normalized)
+    )
+
 def get_special_token_set(tokenizer):
     tokens = set(getattr(tokenizer, "all_special_tokens", []) or [])
     for attr in ("bos_token", "eos_token", "pad_token", "unk_token", "sep_token", "cls_token", "mask_token"):
@@ -107,6 +127,8 @@ def is_bindable_token(token: str, special_tokens) -> bool:
     if not normalized:
         return False
     if normalized in special_tokens:
+        return False
+    if is_escape_literal_token(normalized):
         return False
     if FILTER_STOPWORDS and normalized in BINDING_STOPWORDS:
         return False
@@ -906,7 +928,10 @@ def main():
                                 best_avg_act, best_count = avg_act, data["cnt"]
 
                         if best_token is None and fallback_token is not None:
-                            best_token = fallback_token
+                            if is_skipped_symbol_token(fallback_token):
+                                best_token = SYMBOL_BINDING_MARKER
+                            else:
+                                best_token = fallback_token
                             max_score = fallback_score
                             best_avg_act = fallback_avg_act
                             best_count = fallback_count
